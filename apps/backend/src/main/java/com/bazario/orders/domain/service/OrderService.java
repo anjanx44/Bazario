@@ -8,9 +8,13 @@ import com.bazario.inventory.ports.in.InventoryUseCase;
 import com.bazario.orders.application.model.DashboardMetrics;
 import com.bazario.orders.domain.model.Order;
 import com.bazario.orders.domain.model.OrderItem;
+import com.bazario.orders.domain.model.OrderPlacedEvent;
 import com.bazario.orders.domain.model.OrderStatus;
+import com.bazario.orders.domain.model.OutboxEvent;
 import com.bazario.orders.ports.in.OrderUseCase;
 import com.bazario.orders.ports.out.OrderRepositoryPort;
+import com.bazario.orders.ports.out.OutboxPort;
+import com.bazario.shared.events.EventJsonCodec;
 import com.bazario.shared.metrics.OrderMetrics;
 import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +40,8 @@ public class OrderService implements OrderUseCase {
     private final ProductUseCase productUseCase;
     private final InventoryUseCase inventoryUseCase;
     private final OrderMetrics orderMetrics;
+    private final OutboxPort outboxPort;
+    private final EventJsonCodec eventJsonCodec;
 
     @Override
     @Transactional
@@ -82,8 +88,15 @@ public class OrderService implements OrderUseCase {
             order.setCreatedAt(ZonedDateTime.now());
             order.setUpdatedAt(ZonedDateTime.now());
 
-            // 5. Save Order
+            // 4. Save Order
             UUID orderId = orderRepositoryPort.save(order).getId();
+
+            // 5. Append the outbox row IN THE SAME TRANSACTION (#25).
+            // No Kafka call here: the relay publishes after commit. If anything above
+            // throws, this row rolls back with the order, so there is never an event
+            // for an order that does not exist.
+            appendOrderPlaced(orderId, order);
+
             // Only counts once the transaction commits, so a commit-time rollback is not counted.
             orderMetrics.incrementPlaced();
             success = true;
@@ -92,6 +105,28 @@ public class OrderService implements OrderUseCase {
             // Failures are recorded too (with outcome=failure): a slow failure still shows up.
             orderMetrics.stopCreateTimer(sample, success);
         }
+    }
+
+    /**
+     * Serialises and appends the event. Kept private: the domain service stays the
+     * only writer of this aggregate, the port stays dumb.
+     */
+    private void appendOrderPlaced(UUID orderId, Order order) {
+        OrderPlacedEvent event = new OrderPlacedEvent(
+                orderId,
+                order.getCustomerId(),
+                order.getItems().stream()
+                        .map(item -> new OrderPlacedEvent.PlacedItem(
+                                item.getProductId(), item.getQuantity(), item.getPrice()))
+                        .toList(),
+                order.getTotalAmount(),
+                order.getCreatedAt());
+        outboxPort.append(OutboxEvent.builder()
+                .id(UUID.randomUUID())
+                .aggregateId(orderId)
+                .eventType(OrderPlacedEvent.TYPE)
+                .payload(eventJsonCodec.write(event))
+                .build());
     }
 
     @Override
