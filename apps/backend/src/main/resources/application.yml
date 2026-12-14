@@ -19,6 +19,10 @@ security:
 #   MANAGEMENT_EXPOSURE=health,info,prometheus
 # (the dev profile below does that for local scrapes).
 management:
+  health:
+    kafka:
+      enabled: true
+
   endpoints:
     web:
       exposure:
@@ -41,3 +45,4 @@ management:
         readiness:
           include: readinessState,db,kafka
           show-details: never
+      validate-group-membership: ${management.health.kafka.enabled:true}

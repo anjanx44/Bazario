@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.DescribeClusterOptions;
 import org.apache.kafka.common.Node;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.stereotype.Component;
@@ -16,6 +17,7 @@ import java.util.concurrent.TimeoutException;
 
 @Component
 @RequiredArgsConstructor
+@ConditionalOnProperty(name = "management.health.kafka.enabled",havingValue = "true",matchIfMissing = true)
 public class KafkaHealthIndicator implements HealthIndicator {
 
     private final AdminClient adminClient;
