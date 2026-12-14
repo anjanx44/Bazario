@@ -5,6 +5,9 @@ spring:
   profiles:
     active: dev
 
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
 security:
   jwt:
     secret: ${JWT_SECRET:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=}
@@ -19,6 +22,10 @@ security:
 #   MANAGEMENT_EXPOSURE=health,info,prometheus
 # (the dev profile below does that for local scrapes).
 management:
+  health:
+    kafka:
+      enabled: true
+
   endpoints:
     web:
       exposure:
@@ -35,9 +42,7 @@ management:
         liveness:
           include: livenessState,ping
           show-details: never
-        # Readiness fails when a dependency is down, so traffic is routed away.
-        # Spring Boot 4.0 has no built-in kafka health contributor, so a custom
-        # indicator is needed before Kafka can join this group (separate issue).
         readiness:
-          include: readinessState,db
+          include: readinessState,db,kafka
           show-details: never
+      validate-group-membership: ${management.health.kafka.enabled:true}
