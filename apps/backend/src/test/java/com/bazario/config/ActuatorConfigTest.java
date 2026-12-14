@@ -42,7 +42,7 @@ class ActuatorConfigTest {
         assertThat(String.valueOf(base.getProperty("management.endpoint.health.group.liveness.include")))
                 .isEqualTo("livenessState,ping");
         assertThat(String.valueOf(base.getProperty("management.endpoint.health.group.readiness.include")))
-                .isEqualTo("readinessState,db");
+                .isEqualTo("readinessState,db,kafka");
     }
 
     @Test
