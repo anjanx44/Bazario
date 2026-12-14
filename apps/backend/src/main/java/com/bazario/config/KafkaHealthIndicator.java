@@ -20,9 +20,25 @@ public class KafkaHealthIndicator implements HealthIndicator {
 
     private final AdminClient adminClient;
     private static final int TIMEOUT_MS = 2000;
+    private static final long CACHE_TTL_NS = TimeUnit.SECONDS.toNanos(10);
+
+    private Health lastHealth;
+    private long lastCheckedTime;
+
 
     @Override
-    public Health health() {
+    public synchronized Health health() {
+
+        if(lastHealth != null && !shouldCheckHealth()) {
+            return lastHealth;
+        }
+
+        lastHealth = checkKafkaHealth();
+        lastCheckedTime = System.nanoTime();
+        return lastHealth;
+    }
+
+    private Health checkKafkaHealth() {
         try {
             Collection<Node> kafkaResult =
                     adminClient
@@ -36,13 +52,18 @@ public class KafkaHealthIndicator implements HealthIndicator {
             if(kafkaResult == null || kafkaResult.isEmpty()){
                 return Health.down().build();
             }
-                return  Health.up().build();
+            return Health.up().build();
         } catch (ExecutionException | TimeoutException e) {
-            return  Health.down().build();
+            return Health.down().build();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Health.down().build();
         }
+    }
+
+    private boolean shouldCheckHealth() {
+        long now = System.nanoTime();
+        return now - lastCheckedTime >= CACHE_TTL_NS;
     }
 
 }
