@@ -6,10 +6,12 @@ import com.bazario.customers.domain.model.CustomerAddress;
 import com.bazario.customers.ports.in.CustomerUseCase;
 import com.bazario.inventory.ports.in.InventoryUseCase;
 import com.bazario.orders.application.model.DashboardMetrics;
+import com.bazario.orders.domain.event.OrderPlacedEvent;
 import com.bazario.orders.domain.model.Order;
 import com.bazario.orders.domain.model.OrderItem;
 import com.bazario.orders.domain.model.OrderStatus;
 import com.bazario.orders.ports.in.OrderUseCase;
+import com.bazario.orders.ports.out.OrderEventPublisherPort;
 import com.bazario.orders.ports.out.OrderRepositoryPort;
 import com.bazario.shared.metrics.OrderMetrics;
 import io.micrometer.core.instrument.Timer;
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +35,7 @@ import java.util.UUID;
 public class OrderService implements OrderUseCase {
 
     private final OrderRepositoryPort orderRepositoryPort;
+    private final OrderEventPublisherPort orderEventPublisherPort;
     private final CustomerUseCase customerUseCase;
     private final ProductUseCase productUseCase;
     private final InventoryUseCase inventoryUseCase;
@@ -83,7 +87,32 @@ public class OrderService implements OrderUseCase {
             order.setUpdatedAt(ZonedDateTime.now());
 
             // 5. Save Order
-            UUID orderId = orderRepositoryPort.save(order).getId();
+            Order savedOrder = orderRepositoryPort.save(order);
+            UUID orderId = savedOrder.getId();
+
+            // 6. Publish OrderPlacedEvent to Kafka
+            List<OrderPlacedEvent.OrderItemPayload> eventItems = savedOrder.getItems() != null
+                    ? savedOrder.getItems().stream()
+                            .map(item -> new OrderPlacedEvent.OrderItemPayload(
+                                    item.getProductId(),
+                                    item.getProductName(),
+                                    item.getQuantity(),
+                                    item.getPrice()
+                            ))
+                            .toList()
+                    : List.of();
+
+            OrderPlacedEvent orderPlacedEvent = new OrderPlacedEvent(
+                    savedOrder.getId(),
+                    savedOrder.getOrderNumber(),
+                    savedOrder.getCustomerId(),
+                    savedOrder.getTotalAmount(),
+                    savedOrder.getStatus() != null ? savedOrder.getStatus().name() : OrderStatus.PENDING.name(),
+                    eventItems,
+                    Instant.now()
+            );
+            orderEventPublisherPort.publishOrderPlaced(orderPlacedEvent);
+
             // Only counts once the transaction commits, so a commit-time rollback is not counted.
             orderMetrics.incrementPlaced();
             success = true;
