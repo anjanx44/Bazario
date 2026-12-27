@@ -21,6 +21,8 @@
 [Phase 1: KRaft CLI Lab]  ✅ (Topic, Partitions, Key Routing, Lag)
          ↓
 [Phase 2: Spring Boot Integration] ✅ (Producer, Consumer, Hexagonal Ports, Tests)
+         ↓
+[Phase 3: Consumer Reliability & DLT] ✅ (Manual Ack, ErrorHandler, Dead Letter Topic)
 ```
 
 ### 🎯 Milestone 1: CLI ও কোর মেকানিক্স যাচাইকরণ (Completed)
@@ -46,34 +48,34 @@
   - Consumer Factory (`JsonDeserializer`, `trusted.packages: "com.bazario.*"`).
   - Listener Factory কনফিগারেশন।
 - [x] **Domain Service Integration:** `OrderService`-এ অর্ডার সেভ হওয়ার পর স্বয়ংক্রিয়ভাবে ইভেন্ট পাবলিশ।
-- [x] **Automated Tests:** `OrderServiceTest` এবং `KafkaOrderEventPublisherTest` সহ প্রজেক্টের মোট **১১৩টি টেস্ট** সফলভাবে পাস।
+- [x] **Automated Tests:** `OrderServiceTest` এবং `KafkaOrderEventPublisherTest` সহ প্রজেক্টের টেস্ট সফলভাবে পাস।
+
+---
+
+### 🎯 Milestone 3: Consumer Reliability, Manual Offset Ack & Dead Letter Topic (Completed)
+- [x] **Manual Offset Acknowledgment:**
+  - `enable.auto.commit=false` কনফিগার করে ডাটা লস প্রতিরোধ করা।
+  - `ConcurrentKafkaListenerContainerFactory`-তে `AckMode.MANUAL_IMMEDIATE` চালু করা।
+  - `InventoryOrderConsumer`-এ শুধুমাত্র বিজনেস প্রসেসিং সফল হলে `acknowledgment.acknowledge()` কল করা।
+- [x] **Retry Mechanism & Backoff:**
+  - `DefaultErrorHandler` ও `FixedBackOff(1000L, 3L)` কনফিগার করে ৩ বার ১ সেকেন্ড ব্যবধানে রিট্রাই নীতি কার্যকর করা।
+- [x] **Dead Letter Topic (DLT):**
+  - ৩টি Partition সহ `orders.events.DLT` টপিক তৈরি (`NewTopic` Bean)।
+  - `DeadLetterPublishingRecoverer` কনফিগার করে ফেইল্ড মেসেজ স্বয়ংক্রিয়ভাবে DLT-তে পাঠানো।
+  - `InventoryOrderDltConsumer` অ্যাডাপ্টার তৈরি করে Poison Pill ও এরর মেটাডাটা লগিং ও একনলেজমেন্ট।
+- [x] **Automated Tests:** `InventoryOrderConsumerTest` এবং `InventoryOrderDltConsumerTest` সহ মোট **১১৫টি টেস্ট** সফলভাবে পাস।
 
 ---
 
 ## 🗺️ ৩. ভবিষ্যতে যা যা করব (Upcoming Milestones & Step-by-Step Plan)
 
 ```
-[Phase 3: Reliability & Error Handling] ⏳ (Manual Ack, Retry, Dead Letter Topic / DLT)
-         ↓
 [Phase 4: Advanced Architectural Patterns] ⏳ (Transactional Outbox, Deduplication)
          ↓
 [Phase 5: Production Durability & EOS] ⏳ (Transactions, Idempotent Consumers, min.insync.replicas)
          ↓
 [Phase 6: Monitoring, Metrics & Tuning] ⏳ (Consumer Lag, Micrometer, Backpressure)
 ```
-
----
-
-### ⏳ Milestone 3: Consumer Reliability & Error Handling (পরবর্তী কাজ)
-* **Gap কভারেজ:** *Gap 04 (Consumer Group & Offset), Gap 05 (Rebalancing), Gap 08 (Operations & DLQ)*
-1. **Manual Offset Acknowledgment:**
-   - ডিফল্ট Auto-Commit (`enable.auto.commit=false`) বন্ধ করে `AckMode.MANUAL_IMMEDIATE` কনফিগার করা।
-   - শুধুমাত্র বিজনেস প্রসেসিং সফল হলে `acknowledgment.acknowledge()` কল করা।
-2. **Retry Mechanism & Backoff Policy:**
-   - টেম্পোরারি নেটওয়ার্ক বা ডাটাবেজ ফেইলিউরের জন্য `DefaultErrorHandler` ও `FixedBackOff` / `ExponentialBackOff` যুক্ত করা।
-3. **Dead Letter Topic (DLT / DLQ):**
-   - পরপর ৩ বার রিট্রাই ফেইল করলে মেসেজ স্বয়ংক্রিয়ভাবে `orders.events.DLT`-তে পাঠিয়ে দেওয়া (`DeadLetterPublishingRecoverer`)।
-   - ফেইল্ড মেসেজের ওপর সতর্কতা/লগিং তৈরি।
 
 ---
 
