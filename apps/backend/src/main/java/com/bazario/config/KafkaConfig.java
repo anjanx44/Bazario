@@ -62,6 +62,11 @@ public class KafkaConfig {
         configProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, JsonSerializer.class);
         configProps.put(ProducerConfig.ACKS_CONFIG, "all");
         configProps.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        // High-Throughput Tuning (Gap 03)
+        configProps.put(ProducerConfig.LINGER_MS_CONFIG, 20); // Wait up to 20ms to allow batching
+        configProps.put(ProducerConfig.BATCH_SIZE_CONFIG, 32 * 1024); // 32 KB buffer per partition batch
+        configProps.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "snappy"); // Fast compression with low CPU overhead
+        configProps.put(ProducerConfig.BUFFER_MEMORY_CONFIG, 33554432L); // 32 MB total producer buffer memory
         return new DefaultKafkaProducerFactory<>(configProps);
     }
 
@@ -81,6 +86,10 @@ public class KafkaConfig {
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, JsonDeserializer.class);
         props.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
                 CooperativeStickyAssignor.class.getName());
+        // High-Throughput Batch Fetch Settings (Gap 04)
+        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 50); // Up to 50 records per poll
+        props.put(ConsumerConfig.FETCH_MIN_BYTES_CONFIG, 1024); // Server waits for at least 1 KB
+        props.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 500); // Server waits up to 500ms before returning
         props.put(JsonDeserializer.TRUSTED_PACKAGES, "com.bazario.*");
         return new DefaultKafkaConsumerFactory<>(props);
     }
@@ -103,6 +112,23 @@ public class KafkaConfig {
                 new ConcurrentKafkaListenerContainerFactory<>();
         factory.setConsumerFactory(consumerFactory);
         factory.setAutoStartup(autoStartup);
+        factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
+        factory.setCommonErrorHandler(kafkaErrorHandler);
+        factory.getContainerProperties().setConsumerRebalanceListener(consumerRebalanceListener);
+        return factory;
+    }
+
+    @Bean
+    public ConcurrentKafkaListenerContainerFactory<String, Object> batchKafkaListenerContainerFactory(
+            ConsumerFactory<String, Object> consumerFactory,
+            DefaultErrorHandler kafkaErrorHandler,
+            ConsumerAwareRebalanceListener consumerRebalanceListener
+    ) {
+        ConcurrentKafkaListenerContainerFactory<String, Object> factory =
+                new ConcurrentKafkaListenerContainerFactory<>();
+        factory.setConsumerFactory(consumerFactory);
+        factory.setAutoStartup(autoStartup);
+        factory.setBatchListener(true);
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
         factory.setCommonErrorHandler(kafkaErrorHandler);
         factory.getContainerProperties().setConsumerRebalanceListener(consumerRebalanceListener);

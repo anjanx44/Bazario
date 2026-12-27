@@ -27,6 +27,8 @@
 [Phase 4: Advanced Architectural Patterns] ✅ (Transactional Outbox, Deduplication)
          ↓
 [Phase 5: Consumer Rebalance Protocol] ✅ (CooperativeStickyAssignor, RebalanceListener)
+         ↓
+[Phase 6: Batch Consumer & High-Throughput Tuning] ✅ (Snappy, Linger, Batch Size, List<T>)
 ```
 
 ### 🎯 Milestone 1: CLI ও কোর মেকানিক্স যাচাইকরণ (Completed)
@@ -95,6 +97,19 @@
 - [x] **Spring Kafka Container Registration:**
   - `KafkaConfig.java`-তে `factory.getContainerProperties().setConsumerRebalanceListener(rebalanceListener)` দিয়ে স্প্রিং লিসেনারে হুক রেজিস্টার করা।
 - [x] **Automated Tests:** `InventoryConsumerRebalanceListenerTest` সহ মোট **১২২টি টেস্ট** সফলভাবে পাস।
+
+---
+
+### 🎯 Milestone 6: Batch Consumer & High-Throughput Tuning (Completed)
+- [x] **Producer High-Throughput Tuning:**
+  - `linger.ms=20`, `batch.size=32KB`, `compression.type=snappy`, `buffer.memory=32MB` কনফিগারেশন—নেটওয়ার্ক ব্যান্ডউইথ সাশ্রয় ও মেমরি বাফারিং।
+- [x] **Consumer Batch Fetching:**
+  - `max.poll.records=50`, `fetch.min.bytes=1KB`, `fetch.max.wait.ms=500ms` কনফিগারেশন।
+- [x] **Spring Batch Container Factory:**
+  - `KafkaConfig.java`-তে `batchKafkaListenerContainerFactory` Bean তৈরি (`setBatchListener(true)` সহ)।
+- [x] **Batch Inventory Consumer Adapter:**
+  - `BatchInventoryOrderConsumer.java` তৈরি করে `List<OrderPlacedEvent>` গ্রহণ, বাল্ক ডিডুপ্লিকেশন (`saveAll`) এবং পুরো ব্যাচের জন্য সিঙ্গেল অফসেট কমিট (`acknowledgment.acknowledge()`) নিশ্চিতকরণ।
+- [x] **Automated Tests:** `BatchInventoryOrderConsumerTest` সহ মোট **১২৫টি টেস্ট** সফলভাবে পাস।
 
 ---
 
