@@ -23,6 +23,8 @@
 [Phase 2: Spring Boot Integration] ✅ (Producer, Consumer, Hexagonal Ports, Tests)
          ↓
 [Phase 3: Consumer Reliability & DLT] ✅ (Manual Ack, ErrorHandler, Dead Letter Topic)
+         ↓
+[Phase 4: Advanced Architectural Patterns] ✅ (Transactional Outbox, Deduplication)
 ```
 
 ### 🎯 Milestone 1: CLI ও কোর মেকানিক্স যাচাইকরণ (Completed)
@@ -67,26 +69,28 @@
 
 ---
 
+### 🎯 Milestone 4: Transactional Outbox Pattern & Idempotent Consumer (Completed)
+- [x] **Database Schema Migrations:**
+  - `V6__create_outbox_events_table.sql`: `outbox_events` টেবিল ও ইনডেক্স তৈরি (`aggregate_type`, `aggregate_id`, `payload`, `status: PENDING/PUBLISHED/FAILED`, `retry_count`, `published_at`)।
+  - `V7__create_processed_events_table.sql`: `processed_events` টেবিল ও কমপোজিট প্রাইমারি কি (`event_id`, `consumer_group`) তৈরি।
+- [x] **Transactional Outbox Implementation:**
+  - `OutboxEventJpaEntity` ও `SpringDataOutboxEventRepository` তৈরি।
+  - `OutboxOrderEventPublisher` (`@Primary`) তৈরি—`OrderService.createOrder`-এর একই ACID ডাটাবেজ ট্রানজ্যাকশনে `outbox_events` টেবিলে ইভেন্ট সেভ করা নিশ্চিত করা (Dual-Write সমস্যা সমাধান)।
+  - `@EnableScheduling` ও `OutboxEventRelay` ব্যাকগ্রাউন্ড ওয়ার্কার সার্ভিস তৈরি—পিরিওডিক্যালি পেন্ডিং ইভেন্ট কুয়েরি করে Kafka-তে পাবলিশ ও `PUBLISHED` স্ট্যাটাস আপডেট।
+- [x] **Idempotent Consumer & Deduplication:**
+  - `ProcessedEventJpaEntity` ও `SpringDataProcessedEventRepository` তৈরি।
+  - `InventoryOrderConsumer`-এ `existsByEventIdAndConsumerGroup` চেক করে ডুপ্লিকেট মেসেজ এলে বিজনেস লজিক স্কিপ করা এবং সফল হলে প্রসেসড রেকর্ড সেভ করা।
+- [x] **Automated Tests:** `OutboxOrderEventPublisherTest`, `OutboxEventRelayTest`, এবং `InventoryOrderConsumerTest` (Deduplication Scenario) সহ মোট **১১৯টি টেস্ট** সফলভাবে পাস।
+
+---
+
 ## 🗺️ ৩. ভবিষ্যতে যা যা করব (Upcoming Milestones & Step-by-Step Plan)
 
 ```
-[Phase 4: Advanced Architectural Patterns] ⏳ (Transactional Outbox, Deduplication)
-         ↓
 [Phase 5: Production Durability & EOS] ⏳ (Transactions, Idempotent Consumers, min.insync.replicas)
          ↓
 [Phase 6: Monitoring, Metrics & Tuning] ⏳ (Consumer Lag, Micrometer, Backpressure)
 ```
-
----
-
-### ⏳ Milestone 4: আর্কিটেকচারাল প্যাটার্নস (Outbox & Deduplication)
-* **Gap কভারেজ:** *Senior/Lead Backend Architecture & Banking Grade Consistency*
-1. **Transactional Outbox Pattern (Dual-Write সমস্যা সমাধান):**
-   - সমস্যা: ডাটাবেজে অর্ডার সেভ হলো কিন্তু Kafka ডাউন থাকায় ইভেন্ট গেল না, অথবা ইভেন্ট গেল কিন্তু DB রোলব্যাক হলো।
-   - সমাধান: একই DB ট্রানজ্যাকশনে `outbox_events` টেবিলে ইভেন্ট সেভ করা এবং একটি ব্যাকগ্রাউন্ড রিলে সার্ভিস / Debezium CDC দিয়ে Kafka-তে নির্ভরযোগ্যভাবে পুশ করা।
-2. **Idempotent Consumer (At-Least-Once Delivery Handling):**
-   - নেটওয়ার্ক রিট্রাইয়ের কারণে একই অর্ডার মেসেজ দুইবার আসলে যেন ডুপ্লিকেট স্টক ডিডাক্ট বা ডাবল চার্জ না হয়।
-   - Redis বা DB-তে `processed_events(event_id, processed_at)` টেবিল দিয়ে ইভেন্ট ডিডুপ্লিকেশন কার্যকর করা।
 
 ---
 
