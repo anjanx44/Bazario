@@ -25,6 +25,8 @@
 [Phase 3: Consumer Reliability & DLT] ✅ (Manual Ack, ErrorHandler, Dead Letter Topic)
          ↓
 [Phase 4: Advanced Architectural Patterns] ✅ (Transactional Outbox, Deduplication)
+         ↓
+[Phase 5: Consumer Rebalance Protocol] ✅ (CooperativeStickyAssignor, RebalanceListener)
 ```
 
 ### 🎯 Milestone 1: CLI ও কোর মেকানিক্স যাচাইকরণ (Completed)
@@ -81,6 +83,18 @@
   - `ProcessedEventJpaEntity` ও `SpringDataProcessedEventRepository` তৈরি।
   - `InventoryOrderConsumer`-এ `existsByEventIdAndConsumerGroup` চেক করে ডুপ্লিকেট মেসেজ এলে বিজনেস লজিক স্কিপ করা এবং সফল হলে প্রসেসড রেকর্ড সেভ করা।
 - [x] **Automated Tests:** `OutboxOrderEventPublisherTest`, `OutboxEventRelayTest`, এবং `InventoryOrderConsumerTest` (Deduplication Scenario) সহ মোট **১১৯টি টেস্ট** সফলভাবে পাস।
+
+---
+
+### 🎯 Milestone 5: Consumer Rebalance Protocol & Rebalance Listener (Completed)
+- [x] **Cooperative Sticky Rebalance Strategy:**
+  - `ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG` হিসেবে `org.apache.kafka.clients.consumer.CooperativeStickyAssignor` কনফিগারেশন—Eager Rebalance-এর Stop-the-World ডাউনটাইম সমস্যা সমাধান।
+- [x] **Rebalance Lifecycle Listener:**
+  - `InventoryConsumerRebalanceListener` তৈরি করে `ConsumerAwareRebalanceListener` ইন্টারফেস ইমপ্লিমেন্ট করা।
+  - `onPartitionsRevokedBeforeCommit`, `onPartitionsRevokedAfterCommit`, `onPartitionsAssigned`, এবং `onPartitionsLost` হুকের মাধ্যমে পার্টিশন স্টেট ট্র্যাকিং ও ক্লিনিং নিশ্চিতকরণ।
+- [x] **Spring Kafka Container Registration:**
+  - `KafkaConfig.java`-তে `factory.getContainerProperties().setConsumerRebalanceListener(rebalanceListener)` দিয়ে স্প্রিং লিসেনারে হুক রেজিস্টার করা।
+- [x] **Automated Tests:** `InventoryConsumerRebalanceListenerTest` সহ মোট **১২২টি টেস্ট** সফলভাবে পাস।
 
 ---
 
