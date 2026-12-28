@@ -6,6 +6,7 @@ import com.bazario.inventory.adapters.out.persistence.SpringDataProcessedEventRe
 import com.bazario.orders.domain.event.OrderPlacedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.support.KafkaHeaders;
@@ -13,6 +14,8 @@ import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Slf4j
 @Component
@@ -22,6 +25,9 @@ public class InventoryOrderConsumer {
     public static final String INVENTORY_CONSUMER_GROUP = "bazario-inventory-group";
 
     private final SpringDataProcessedEventRepository processedEventRepository;
+
+    @Value("${spring.kafka.consumer.group-id:" + INVENTORY_CONSUMER_GROUP + "}")
+    private String consumerGroup = INVENTORY_CONSUMER_GROUP;
 
     @KafkaListener(
             topics = KafkaConfig.ORDERS_EVENTS_TOPIC,
@@ -41,11 +47,9 @@ public class InventoryOrderConsumer {
 
         try {
             // Idempotent Consumer: Deduplication check
-            if (processedEventRepository.existsByEventIdAndConsumerGroup(eventId, INVENTORY_CONSUMER_GROUP)) {
+            if (processedEventRepository.existsByEventIdAndConsumerGroup(eventId, consumerGroup)) {
                 log.warn("⏭️ [Inventory Consumer] Duplicate event detected for Order: {} | Skipping duplicate processing", event.orderId());
-                if (acknowledgment != null) {
-                    acknowledgment.acknowledge();
-                }
+                acknowledgeAfterCommit(acknowledgment);
                 return;
             }
 
@@ -54,18 +58,34 @@ public class InventoryOrderConsumer {
             // Record that this event was successfully processed
             processedEventRepository.save(ProcessedEventJpaEntity.builder()
                     .eventId(eventId)
-                    .consumerGroup(INVENTORY_CONSUMER_GROUP)
+                    .consumerGroup(consumerGroup)
                     .eventType("OrderPlacedEvent")
                     .build());
 
             if (acknowledgment != null) {
-                acknowledgment.acknowledge();
-                log.debug("✅ [Inventory Consumer] Acknowledged offset {} for order {}", offset, event.orderId());
+                acknowledgeAfterCommit(acknowledgment);
+                log.debug("✅ [Inventory Consumer] Scheduled acknowledgment for offset {} and order {}", offset, event.orderId());
             }
         } catch (Exception e) {
-            log.error("❌ [Inventory Consumer] Error processing order event {}: {}", event.orderId(), e.getMessage());
+            log.error("❌ [Inventory Consumer] Error processing order event {}", event.orderId(), e);
             throw e;
         }
+    }
+
+    private void acknowledgeAfterCommit(Acknowledgment acknowledgment) {
+        if (acknowledgment == null) {
+            return;
+        }
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            acknowledgment.acknowledge();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                acknowledgment.acknowledge();
+            }
+        });
     }
 
     private void processInventoryReservation(OrderPlacedEvent event) {

@@ -1,5 +1,6 @@
 package com.bazario.inventory.adapters.in.kafka;
 
+import com.bazario.config.KafkaOperationalMetrics;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -19,6 +20,9 @@ class InventoryOrderDltConsumerTest {
     @Mock
     private Acknowledgment acknowledgment;
 
+    @Mock
+    private KafkaOperationalMetrics operationalMetrics;
+
     @Test
     void handleDltMessage_shouldLogAndAcknowledge() {
         String failedPayload = "{\"orderId\":\"test-order\"}";
@@ -28,5 +32,6 @@ class InventoryOrderDltConsumerTest {
         );
 
         verify(acknowledgment).acknowledge();
+        verify(operationalMetrics).recordDeadLetterReceived();
     }
 }

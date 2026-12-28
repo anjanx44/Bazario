@@ -11,6 +11,9 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -115,5 +118,52 @@ class BatchInventoryOrderConsumerTest {
 
         verifyNoInteractions(processedEventRepository);
         verify(acknowledgment, times(1)).acknowledge();
+    }
+
+    @Test
+    void handleOrderPlacedBatch_shouldProcessDuplicateIdsOnlyOnceWithinBatch() {
+        UUID orderId = UUID.randomUUID();
+        OrderPlacedEvent event = createEvent(orderId, "ORD-1", UUID.randomUUID());
+        String configuredGroup = "batch-custom-group";
+        ReflectionTestUtils.setField(batchConsumer, "consumerGroup", configuredGroup);
+        when(processedEventRepository.existsByEventIdAndConsumerGroup(orderId.toString(), configuredGroup))
+                .thenReturn(false);
+
+        batchConsumer.handleOrderPlacedBatch(
+                List.of(event, event),
+                List.of("customer", "customer"),
+                List.of(0, 0),
+                List.of(10L, 11L),
+                acknowledgment
+        );
+
+        verify(processedEventRepository, times(1))
+                .existsByEventIdAndConsumerGroup(orderId.toString(), configuredGroup);
+        verify(processedEventRepository).saveAll(entitiesCaptor.capture());
+        assertEquals(1, entitiesCaptor.getValue().size());
+        assertEquals(orderId.toString(), entitiesCaptor.getValue().get(0).getEventId());
+        assertEquals(configuredGroup, entitiesCaptor.getValue().get(0).getConsumerGroup());
+    }
+
+    @Test
+    void handleOrderPlacedBatch_shouldAcknowledgeOnlyAfterDatabaseTransactionCommits() {
+        UUID orderId = UUID.randomUUID();
+        OrderPlacedEvent event = createEvent(orderId, "ORD-1", UUID.randomUUID());
+        when(processedEventRepository.existsByEventIdAndConsumerGroup(orderId.toString(), BatchInventoryOrderConsumer.BATCH_INVENTORY_CONSUMER_GROUP))
+                .thenReturn(false);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            batchConsumer.handleOrderPlacedBatch(
+                    List.of(event), List.of("customer"), List.of(0), List.of(10L), acknowledgment
+            );
+
+            verify(acknowledgment, never()).acknowledge();
+            TransactionSynchronizationUtils.triggerAfterCommit();
+
+            verify(acknowledgment).acknowledge();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 }

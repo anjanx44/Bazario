@@ -10,6 +10,9 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -82,5 +85,39 @@ class InventoryOrderConsumerTest {
 
         verify(processedEventRepository, never()).save(any());
         verify(acknowledgment).acknowledge();
+    }
+
+    @Test
+    void handleOrderPlaced_shouldAcknowledgeOnlyAfterDatabaseTransactionCommits() {
+        UUID orderId = UUID.randomUUID();
+        OrderPlacedEvent event = new OrderPlacedEvent(
+                orderId,
+                "ORD-99887766",
+                UUID.randomUUID(),
+                new BigDecimal("1500.00"),
+                "PENDING",
+                List.of(),
+                Instant.now()
+        );
+        String configuredGroup = "inventory-custom-group";
+        ReflectionTestUtils.setField(consumer, "consumerGroup", configuredGroup);
+        when(processedEventRepository.existsByEventIdAndConsumerGroup(orderId.toString(), configuredGroup))
+                .thenReturn(false);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            consumer.handleOrderPlaced(event, "cust-1", 0, 10L, acknowledgment);
+
+            verify(acknowledgment, never()).acknowledge();
+            verify(processedEventRepository).existsByEventIdAndConsumerGroup(orderId.toString(), configuredGroup);
+            ArgumentCaptor<ProcessedEventJpaEntity> captor = ArgumentCaptor.forClass(ProcessedEventJpaEntity.class);
+            verify(processedEventRepository).save(captor.capture());
+            assertEquals(configuredGroup, captor.getValue().getConsumerGroup());
+            TransactionSynchronizationUtils.triggerAfterCommit();
+
+            verify(acknowledgment).acknowledge();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 }

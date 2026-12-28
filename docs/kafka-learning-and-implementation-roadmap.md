@@ -1,26 +1,30 @@
 # 🚀 Bazario Kafka Learning & Implementation Roadmap
 
-> এই ডকুমেন্টটি Bazario ই-কমার্স প্রজেক্টে Apache Kafka শেখা এবং প্রোডাকশন-গ্রেড আর্কিটেকচার বাস্তবায়নের সামগ্রিক অগ্রগতি (Completed Milestones) এবং ভবিষ্যতের সুনির্দিষ্ট কর্মপরিকল্পনা (Upcoming Milestones) ট্র্যাক রাখার জন্য তৈরি করা হয়েছে।
+> **Current source of truth — 2026-12-28:** the full backend suite passed on Temurin JDK 21: 137 tests, 0 failures, 0 errors, 0 skipped. Passing tests do not prove production availability, zero loss, or independent microservices.
+>
+> Important boundaries: Bazario is currently a modular Spring Boot backend, not a set of independently deployed microservices. `OrderService` still deducts stock synchronously. Kafka consumers currently record processed-event markers but their inventory reservation methods are placeholders; do not claim that Kafka performs the stock deduction. `acks=all` with the local single-replica broker is not a zero-loss guarantee.
+
+This document tracks Kafka learning, implementation progress, verified behavior, and remaining work in Bazario.
 
 ---
 
 ## 📌 ১. ওভারভিউ ও আর্কিটেকচারাল লক্ষ্য
 
-* **কোর গোল:** সিনক্রোনাস ও টাইটলি কাপল্ড মাইক্রোসার্ভিস আর্কিটেকচার থেকে সম্পূর্ণ ডিকাপল্ড, হাই-থ্রুপুট এবং ফল্ট-টলারেন্ট **Event-Driven Architecture (EDA)**-তে রূপান্তর।
+* **Core goal:** Maintain a reliable event flow inside the current modular backend. Kafka does not by itself make independently deployed or fully decoupled services.
 * **টুলস ও এনভায়রনমেন্ট:**
   * Apache Kafka 4.4.0 (KRaft Mode - ZooKeeper-less)
-  * Spring Boot 3.4.x + Spring Kafka
+  * Spring Boot 4.0.1 + Spring Kafka
   * Hexagonal Architecture (Ports and Adapters)
   * Java 21 Record Based Immutable Events
 
 ---
 
-## ✅ ২. যা যা সম্পন্ন করা হয়েছে (Completed Milestones)
+## 🧩 ২. Implementation and verified behavior
 
 ```
 [Phase 1: KRaft CLI Lab]  ✅ (Topic, Partitions, Key Routing, Lag)
          ↓
-[Phase 2: Spring Boot Integration] ✅ (Producer, Consumer, Hexagonal Ports, Tests)
+[Phase 2: Spring Boot Integration] ✅ (Producer, Consumer, Hexagonal Ports)
          ↓
 [Phase 3: Consumer Reliability & DLT] ✅ (Manual Ack, ErrorHandler, Dead Letter Topic)
          ↓
@@ -51,25 +55,26 @@
 - [x] **Kafka Configuration (`KafkaConfig.java`):**
   - `orders.events` Topic Builder Bean (Partitions: 3)।
   - Producer Factory (`acks=all`, `enable.idempotence=true`, `JsonSerializer`)।
-  - Consumer Factory (`JsonDeserializer`, `trusted.packages: "com.bazario.*"`).
+  - Consumer Factory-তে `ErrorHandlingDeserializer` wrapper, JSON delegate ও trusted packages।
   - Listener Factory কনফিগারেশন।
-- [x] **Domain Service Integration:** `OrderService`-এ অর্ডার সেভ হওয়ার পর স্বয়ংক্রিয়ভাবে ইভেন্ট পাবলিশ।
-- [x] **Automated Tests:** `OrderServiceTest` এবং `KafkaOrderEventPublisherTest` সহ প্রজেক্টের টেস্ট সফলভাবে পাস।
+- [x] **Domain Service Integration:** `OrderService` একই DB transaction-এ order ও outbox row লেখে; `@Primary` outbox adapter-ই স্বাভাবিক injected path। Direct Kafka adapter আছে, তবে সেটি normal path নয়।
+- [x] **Verification:** the full backend suite passed, including outbox/consumer unit tests and embedded-Kafka/PostgreSQL integration tests.
 
 ---
 
 ### 🎯 Milestone 3: Consumer Reliability, Manual Offset Ack & Dead Letter Topic (Completed)
 - [x] **Manual Offset Acknowledgment:**
-  - `enable.auto.commit=false` কনফিগার করে ডাটা লস প্রতিরোধ করা।
+  - `enable.auto.commit=false` এবং manual acknowledgment ব্যবহার করা; একে একা data-loss prevention guarantee বলা যাবে না।
   - `ConcurrentKafkaListenerContainerFactory`-তে `AckMode.MANUAL_IMMEDIATE` চালু করা।
-  - `InventoryOrderConsumer`-এ শুধুমাত্র বিজনেস প্রসেসিং সফল হলে `acknowledgment.acknowledge()` কল করা।
+  - Consumer DB transaction commit হওয়ার পর acknowledgment দেওয়া; commit ব্যর্থ হলে offset ack না করার জন্য deferred callback ব্যবহার করা হয়েছে।
 - [x] **Retry Mechanism & Backoff:**
   - `DefaultErrorHandler` ও `FixedBackOff(1000L, 3L)` কনফিগার করে ৩ বার ১ সেকেন্ড ব্যবধানে রিট্রাই নীতি কার্যকর করা।
 - [x] **Dead Letter Topic (DLT):**
   - ৩টি Partition সহ `orders.events.DLT` টপিক তৈরি (`NewTopic` Bean)।
   - `DeadLetterPublishingRecoverer` কনফিগার করে ফেইল্ড মেসেজ স্বয়ংক্রিয়ভাবে DLT-তে পাঠানো।
   - `InventoryOrderDltConsumer` অ্যাডাপ্টার তৈরি করে Poison Pill ও এরর মেটাডাটা লগিং ও একনলেজমেন্ট।
-- [x] **Automated Tests:** `InventoryOrderConsumerTest` এবং `InventoryOrderDltConsumerTest` সহ মোট **১১৫টি টেস্ট** সফলভাবে পাস।
+  - Malformed JSON-কে `ErrorHandlingDeserializer` দিয়ে listener error handler-এ পাঠানো হয়; recoverer DLT-তে পাঠাতে পারে। DLT listener বর্তমানে শুধু log ও acknowledge করে—automatic replay নেই।
+- [x] **Verification:** embedded Kafka confirmed malformed-record delivery to `orders.events.DLT` with original bytes. Ordinary retry counts and recovery after database failure remain unverified.
 
 ---
 
@@ -80,11 +85,12 @@
 - [x] **Transactional Outbox Implementation:**
   - `OutboxEventJpaEntity` ও `SpringDataOutboxEventRepository` তৈরি।
   - `OutboxOrderEventPublisher` (`@Primary`) তৈরি—`OrderService.createOrder`-এর একই ACID ডাটাবেজ ট্রানজ্যাকশনে `outbox_events` টেবিলে ইভেন্ট সেভ করা নিশ্চিত করা (Dual-Write সমস্যা সমাধান)।
-  - `@EnableScheduling` ও `OutboxEventRelay` ব্যাকগ্রাউন্ড ওয়ার্কার সার্ভিস তৈরি—পিরিওডিক্যালি পেন্ডিং ইভেন্ট কুয়েরি করে Kafka-তে পাবলিশ ও `PUBLISHED` স্ট্যাটাস আপডেট।
+  - `@EnableScheduling` ও `OutboxEventRelay` pending row poll করে; row lock নিয়ে Kafka send-এর broker confirmation অপেক্ষা করে, তারপর `PUBLISHED` লেখে। Send/parse failure retry count বাড়ায়; পাঁচবারে `FAILED` হয়।
+  - Broker ack-এর পর DB commit ব্যর্থ হলে পুনরায় publish হতে পারে; তাই এটি at-least-once, exactly-once নয়। Timeout-এর পর late broker success-ও duplicate তৈরি করতে পারে।
 - [x] **Idempotent Consumer & Deduplication:**
   - `ProcessedEventJpaEntity` ও `SpringDataProcessedEventRepository` তৈরি।
-  - `InventoryOrderConsumer`-এ `existsByEventIdAndConsumerGroup` চেক করে ডুপ্লিকেট মেসেজ এলে বিজনেস লজিক স্কিপ করা এবং সফল হলে প্রসেসড রেকর্ড সেভ করা।
-- [x] **Automated Tests:** `OutboxOrderEventPublisherTest`, `OutboxEventRelayTest`, এবং `InventoryOrderConsumerTest` (Deduplication Scenario) সহ মোট **১১৯টি টেস্ট** সফলভাবে পাস।
+  - Consumers configured group ID সহ `(event_id, consumer_group)` marker রাখে; batch consumer একই batch-এর repeated IDs একবারই রাখে। Reservation method এখনও placeholder, তাই এটাই inventory processing নয়।
+- [x] **Verification:** PostgreSQL verified an outbox write rolls back with its surrounding transaction; embedded Kafka verified relay delivery, consumer markers, duplicate suppression, and concurrent row claims. This is not a full order-to-inventory test.
 
 ---
 
@@ -96,7 +102,7 @@
   - `onPartitionsRevokedBeforeCommit`, `onPartitionsRevokedAfterCommit`, `onPartitionsAssigned`, এবং `onPartitionsLost` হুকের মাধ্যমে পার্টিশন স্টেট ট্র্যাকিং ও ক্লিনিং নিশ্চিতকরণ।
 - [x] **Spring Kafka Container Registration:**
   - `KafkaConfig.java`-তে `factory.getContainerProperties().setConsumerRebalanceListener(rebalanceListener)` দিয়ে স্প্রিং লিসেনারে হুক রেজিস্টার করা।
-- [x] **Automated Tests:** `InventoryConsumerRebalanceListenerTest` সহ মোট **১২২টি টেস্ট** সফলভাবে পাস।
+- [x] **Test code exists:** rebalance callback-এর mock-based test আছে; real broker rebalance behavior এখনও যাচাই করা হয়নি।
 
 ---
 
@@ -108,60 +114,81 @@
 - [x] **Spring Batch Container Factory:**
   - `KafkaConfig.java`-তে `batchKafkaListenerContainerFactory` Bean তৈরি (`setBatchListener(true)` সহ)।
 - [x] **Batch Inventory Consumer Adapter:**
-  - `BatchInventoryOrderConsumer.java` তৈরি করে `List<OrderPlacedEvent>` গ্রহণ, বাল্ক ডিডুপ্লিকেশন (`saveAll`) এবং পুরো ব্যাচের জন্য সিঙ্গেল অফসেট কমিট (`acknowledgment.acknowledge()`) নিশ্চিতকরণ।
-- [x] **Automated Tests:** `BatchInventoryOrderConsumerTest` সহ মোট **১২৫টি টেস্ট** সফলভাবে পাস।
+  - `BatchInventoryOrderConsumer.java` `List<OrderPlacedEvent>` গ্রহণ করে; duplicate ID filter ও `saveAll` করে এবং DB commit-এর পরে batch acknowledgment দেয়।
+- [x] **Verification:** unit and embedded-broker tests exercise the batch listener and duplicate markers. Restart and DB-failure redelivery remain unverified.
 
 ---
 
-## 🗺️ ৩. ভবিষ্যতে যা যা করব (Upcoming Milestones & Step-by-Step Plan)
+## 🗺️ ৩. Remaining verification and operations
 
+### Verified in this session
+- Four `KafkaReliabilityIntegrationTest` cases passed with embedded Kafka and PostgreSQL Testcontainers: outbox rollback with its surrounding transaction, broker-confirmed relay delivery, duplicate suppression for both consumer groups, concurrent pending-row claims, and original malformed bytes routed to the declared DLT.
+- Full suite: 137 tests passed, with 0 failures, 0 errors, and 0 skipped. The integration test does not run the local Compose Kafka image or establish production guarantees.
+- Inventory stock remains deducted synchronously by `OrderService`. Consumer reservation is still a placeholder; do not add a second deduction.
+
+### Still not verified
+- A real order request with seeded customer/product data, consumer database-failure/redelivery, process-restart recovery, ordinary listener retry counts, or broker-failure behavior.
+- Consumer lag is not currently exported as a custom Micrometer metric. Use Kafka's consumer-group CLI command below; set thresholds only after establishing service objectives.
+- The local Compose cluster has one broker and replication factor one; it cannot validate replication, ISR, or broker failover.
+
+### Operational metrics
+- `bazario.outbox.events{status="pending|failed"}` reports the outbox queue and exhausted rows.
+- `bazario.kafka.outbox.publish{result="success|failure"}` and `bazario.kafka.outbox.publish.duration` report relay outcomes and latency.
+- `bazario.kafka.dlt.received` counts records handled by the DLT monitor.
+- In the `dev` profile, scrape `/actuator/prometheus`. The endpoint is not exposed in production by the current configuration.
+
+### Safe operator recovery
+1. Check Kafka and database health, then inspect failed rows:
+   ```sql
+   SELECT id, aggregate_id, event_type, retry_count, created_at
+   FROM outbox_events
+   WHERE status = 'FAILED'
+   ORDER BY created_at;
+   ```
+2. After correcting the cause, requeue **one reviewed row at a time** in a database transaction. Commit only when the update affects exactly one row:
+   ```sql
+   UPDATE outbox_events
+   SET status = 'PENDING', retry_count = 0, published_at = NULL
+   WHERE id = '<outbox-uuid>' AND status = 'FAILED';
+   ```
+   There is no admin replay endpoint. Do not blindly replay a row whose event type or payload is unsupported.
+3. Inspect DLT records with a separate, non-committing inspection group; the application DLT listener only logs and acknowledges, it does not repair or replay:
+   ```powershell
+   docker exec bazario-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders.events.DLT --from-beginning --group bazario-dlt-inspect --consumer-property enable.auto.commit=false --property print.key=true --property print.partition=true --property print.offset=true --property print.headers=true
+   ```
+   DLT replay is not automated. Correct the cause and use a controlled replay process; preserve the event ID and account for consumer deduplication before replaying.
+4. Check lag for each relevant consumer group:
+   ```powershell
+   docker exec bazario-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bazario-inventory-group
+   docker exec bazario-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bazario-batch-inventory-group
+   docker exec bazario-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bazario-dlt-monitoring-group
+   ```
+
+### Deferred by design
+- Microservice boundaries and inventory ownership/Saga design are deferred until the separate microservice effort. Preserve the current synchronous stock deduction in the meantime.
+- Kafka transactions/EOS remain an optional learning lab. Kafka transactions do not make PostgreSQL and Kafka one atomic resource.
+
+---
+
+## 🛠️ ৪. Quick reference
+
+### Inspect topics and consumer lag
+```powershell
+docker exec bazario-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+docker exec bazario-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic orders.events
+docker exec bazario-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bazario-inventory-group
 ```
-[Phase 5: Production Durability & EOS] ⏳ (Transactions, Idempotent Consumers, min.insync.replicas)
-         ↓
-[Phase 6: Monitoring, Metrics & Tuning] ⏳ (Consumer Lag, Micrometer, Backpressure)
-```
 
----
-
-### ⏳ Milestone 5: Producer Durability & Exactly-Once Semantics (EOS)
-* **Gap কভারেজ:** *Gap 03 (Producer Mechanics), Gap 06 (Replication/ISR), Gap 07 (EOS)*
-1. **Kafka Transactions (`@Transactional` / Transactional Producer):**
-   - "Read-Process-Write" লুপে Consumer Offset Commit এবং নতুন Topic-এ Produce একই অ্যাটমিক ট্রানজ্যাকশনে রাখা।
-2. **Cluster Failure Simulation:**
-   - ব্রোকার ডাউন হলে `min.insync.replicas=2` এবং `acks=all` কীভাবে ডাটা লস প্রতিরোধ করে তা পরীক্ষা করা।
-
----
-
-### ⏳ Milestone 6: প্রোডাকশন মনিটরিং, Lag অ্যালার্ট ও টিউনিং
-* **Gap কভারেজ:** *Gap 08 (Monitoring, Consumer Lag & Troubleshooting)*
-1. **Micrometer & Prometheus Metrics:**
-   - Spring Boot Actuator-এর মাধ্যমে `kafka.consumer.fetch.manager.records.lag` মেট্রিক এক্সপোজ করা।
-2. **Consumer Rebalance Listeners:**
-   - `ConsumerRebalanceListener` ইমপ্লিমেন্ট করে পারটিশন রিঅ্যাসাইনমেন্ট ও রিভোক হওয়া ট্র্যাক করা।
-3. **Batch Consumer Optimization:**
-   - উচ্চ থ্রুপুটের জন্য `List<OrderPlacedEvent>` ব্যাচ কনজিউমিং এবং `linger.ms` / `batch.size` টিউনিং।
-
----
-
-## 🛠️ ৪. কুইক রেফারেন্স ও কমান্ডবুক
-
-### CLI কমান্ডস (KRaft Docker):
-```bash
-# ১. টপিক লিস্ট দেখা
-docker exec -it bazario-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
-
-# ২. টপিক ডেসক্রাইব করা
-docker exec -it bazario-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic orders.events
-
-# ৩. কনজিউমার ল্যাগ চেক করা
-docker exec -it bazario-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bazario-inventory-group
-
-# ৪. টপিকের সব মেসেজ প্রথম থেকে পড়া
-docker exec -it bazario-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders.events --from-beginning --property print.key=true --property print.partition=true --property print.offset=true
-```
-
-### প্রজেক্ট টেস্ট রান কমান্ড:
-```bash
-./mvnw test -Dtest=OrderServiceTest,KafkaOrderEventPublisherTest
-./mvnw test
+### Run backend tests with project-required JDK 21
+The Maven project compiles with Java release 21. This selects an installed Temurin 21 only in the current PowerShell process; it does not change Windows or system-wide `JAVA_HOME`.
+```powershell
+$jdk21 = Get-ChildItem "$env:USERPROFILE\.jdks" -Directory | Where-Object Name -Like 'temurin-21*' | Sort-Object Name -Descending | Select-Object -First 1
+if (-not $jdk21) { throw 'Install a JDK 21 under %USERPROFILE%\.jdks or set JAVA_HOME to a JDK 21 path.' }
+$env:JAVA_HOME = $jdk21.FullName
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+Push-Location 'apps\backend'
+try {
+    .\mvnw.cmd '-Dtest=KafkaReliabilityIntegrationTest,OutboxEventRelayTest,InventoryOrderConsumerTest,BatchInventoryOrderConsumerTest,InventoryOrderDltConsumerTest,KafkaOperationalMetricsTest' 'test'
+    .\mvnw.cmd 'test'
+} finally { Pop-Location }
 ```

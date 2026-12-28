@@ -6,6 +6,7 @@ import com.bazario.inventory.adapters.out.persistence.SpringDataProcessedEventRe
 import com.bazario.orders.domain.event.OrderPlacedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.support.KafkaHeaders;
@@ -13,9 +14,13 @@ import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * High-Throughput Batch Consumer for OrderPlacedEvents.
@@ -31,6 +36,9 @@ public class BatchInventoryOrderConsumer {
 
     private final SpringDataProcessedEventRepository processedEventRepository;
 
+    @Value("${spring.kafka.consumer.batch-group-id:" + BATCH_INVENTORY_CONSUMER_GROUP + "}")
+    private String consumerGroup = BATCH_INVENTORY_CONSUMER_GROUP;
+
     @KafkaListener(
             topics = KafkaConfig.ORDERS_EVENTS_TOPIC,
             groupId = "${spring.kafka.consumer.batch-group-id:" + BATCH_INVENTORY_CONSUMER_GROUP + "}",
@@ -45,9 +53,7 @@ public class BatchInventoryOrderConsumer {
             Acknowledgment acknowledgment
     ) {
         if (events == null || events.isEmpty()) {
-            if (acknowledgment != null) {
-                acknowledgment.acknowledge();
-            }
+            acknowledgeAfterCommit(acknowledgment);
             return;
         }
 
@@ -60,12 +66,18 @@ public class BatchInventoryOrderConsumer {
 
         try {
             List<ProcessedEventJpaEntity> recordsToSave = new ArrayList<>();
+            Set<String> eventIdsInBatch = new HashSet<>();
 
             for (int i = 0; i < batchSize; i++) {
                 OrderPlacedEvent event = events.get(i);
                 String eventId = event.orderId().toString();
 
-                if (processedEventRepository.existsByEventIdAndConsumerGroup(eventId, BATCH_INVENTORY_CONSUMER_GROUP)) {
+                if (!eventIdsInBatch.add(eventId)) {
+                    log.warn("⏭️ [Batch Consumer] Skipping duplicate event within batch for Order: {}", event.orderId());
+                    continue;
+                }
+
+                if (processedEventRepository.existsByEventIdAndConsumerGroup(eventId, consumerGroup)) {
                     log.warn("⏭️ [Batch Consumer] Skipping duplicate event for Order: {}", event.orderId());
                     continue;
                 }
@@ -75,7 +87,7 @@ public class BatchInventoryOrderConsumer {
 
                 recordsToSave.add(ProcessedEventJpaEntity.builder()
                         .eventId(eventId)
-                        .consumerGroup(BATCH_INVENTORY_CONSUMER_GROUP)
+                        .consumerGroup(consumerGroup)
                         .eventType("OrderPlacedEvent")
                         .build());
             }
@@ -85,8 +97,8 @@ public class BatchInventoryOrderConsumer {
             }
 
             if (acknowledgment != null) {
-                acknowledgment.acknowledge();
-                log.info("✅ [Batch Inventory Consumer] Successfully processed and acknowledged batch of {} events", batchSize);
+                acknowledgeAfterCommit(acknowledgment);
+                log.info("✅ [Batch Inventory Consumer] Processed batch of {} events; acknowledgment scheduled after commit", batchSize);
             }
         } catch (Exception e) {
             log.error("❌ [Batch Inventory Consumer] Error processing event batch: {}", e.getMessage(), e);
@@ -94,8 +106,24 @@ public class BatchInventoryOrderConsumer {
         }
     }
 
+    private void acknowledgeAfterCommit(Acknowledgment acknowledgment) {
+        if (acknowledgment == null) {
+            return;
+        }
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            acknowledgment.acknowledge();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                acknowledgment.acknowledge();
+            }
+        });
+    }
+
     private void processInventoryReservation(OrderPlacedEvent event) {
         // Business logic placeholder for inventory reservation in batch
-        log.debug("📦 Reserving inventory for Order: {}", event.orderId());
+        log.debug("📦 Inventory reservation is not implemented for Order: {}", event.orderId());
     }
 }

@@ -1,6 +1,7 @@
 package com.bazario.orders.adapters.out.kafka;
 
 import com.bazario.config.KafkaConfig;
+import com.bazario.config.KafkaOperationalMetrics;
 import com.bazario.orders.adapters.out.persistence.OutboxEventJpaEntity;
 import com.bazario.orders.adapters.out.persistence.SpringDataOutboxEventRepository;
 import com.bazario.orders.domain.event.OrderPlacedEvent;
@@ -22,9 +23,14 @@ import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -39,6 +45,9 @@ class OutboxEventRelayTest {
 
     @Mock
     private ObjectMapper objectMapper;
+
+    @Mock
+    private KafkaOperationalMetrics operationalMetrics;
 
     @InjectMocks
     private OutboxEventRelay outboxEventRelay;
@@ -95,6 +104,7 @@ class OutboxEventRelayTest {
         assertEquals(OutboxStatus.PUBLISHED, pendingEvent.getStatus());
         assertNotNull(pendingEvent.getPublishedAt());
         verify(outboxEventRepository).save(pendingEvent);
+        verify(operationalMetrics).recordOutboxPublish(eq(true), anyLong());
     }
 
     @Test
@@ -116,6 +126,144 @@ class OutboxEventRelayTest {
         outboxEventRelay.processAndPublish(pendingEvent);
 
         assertEquals(1, pendingEvent.getRetryCount());
+        verify(outboxEventRepository).save(pendingEvent);
+    }
+
+    @Test
+    void relayPendingEvents_shouldNotMarkPublishedUntilKafkaConfirmsSend() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        OrderPlacedEvent event = new OrderPlacedEvent(
+                orderId,
+                "ORD-99881122",
+                customerId,
+                new BigDecimal("3500.00"),
+                "PENDING",
+                List.of(),
+                Instant.now()
+        );
+        OutboxEventJpaEntity pendingEvent = OutboxEventJpaEntity.builder()
+                .id(UUID.randomUUID())
+                .eventType("OrderPlacedEvent")
+                .payload("{}")
+                .status(OutboxStatus.PENDING)
+                .retryCount(0)
+                .build();
+        CountDownLatch sendWaitStarted = new CountDownLatch(1);
+        CompletableFuture<SendResult<String, Object>> sendFuture = new CompletableFuture<>() {
+            @Override
+            public SendResult<String, Object> get(long timeout, TimeUnit unit)
+                    throws InterruptedException, ExecutionException, TimeoutException {
+                sendWaitStarted.countDown();
+                return super.get(timeout, unit);
+            }
+        };
+        RecordMetadata metadata = new RecordMetadata(
+                new TopicPartition(KafkaConfig.ORDERS_EVENTS_TOPIC, 0), 0L, 0,
+                System.currentTimeMillis(), 0, 0
+        );
+
+        when(outboxEventRepository.findTop50ByStatusOrderByCreatedAtAsc(OutboxStatus.PENDING))
+                .thenReturn(List.of(pendingEvent));
+        when(objectMapper.readValue("{}", OrderPlacedEvent.class)).thenReturn(event);
+        when(kafkaTemplate.send(eq(KafkaConfig.ORDERS_EVENTS_TOPIC), eq(customerId.toString()), eq(event)))
+                .thenReturn(sendFuture);
+
+        CompletableFuture<Void> relay = CompletableFuture.runAsync(outboxEventRelay::relayPendingEvents);
+        verify(kafkaTemplate, timeout(1000))
+                .send(eq(KafkaConfig.ORDERS_EVENTS_TOPIC), eq(customerId.toString()), eq(event));
+        assertTrue(sendWaitStarted.await(1, TimeUnit.SECONDS));
+
+        assertEquals(OutboxStatus.PENDING, pendingEvent.getStatus());
+        assertEquals(0, pendingEvent.getRetryCount());
+
+        sendFuture.complete(new SendResult<>(null, metadata));
+        relay.get(1, TimeUnit.SECONDS);
+
+        assertEquals(OutboxStatus.PUBLISHED, pendingEvent.getStatus());
+        assertNotNull(pendingEvent.getPublishedAt());
+    }
+
+    @Test
+    void relayPendingEvents_shouldRetryWhenKafkaSendFails() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        OrderPlacedEvent event = new OrderPlacedEvent(
+                orderId,
+                "ORD-99881122",
+                customerId,
+                new BigDecimal("3500.00"),
+                "PENDING",
+                List.of(),
+                Instant.now()
+        );
+        OutboxEventJpaEntity pendingEvent = OutboxEventJpaEntity.builder()
+                .id(UUID.randomUUID())
+                .eventType("OrderPlacedEvent")
+                .payload("{}")
+                .status(OutboxStatus.PENDING)
+                .retryCount(0)
+                .build();
+        CompletableFuture<SendResult<String, Object>> failedSend = new CompletableFuture<>();
+        failedSend.completeExceptionally(new RuntimeException("broker unavailable"));
+
+        when(objectMapper.readValue("{}", OrderPlacedEvent.class)).thenReturn(event);
+        when(kafkaTemplate.send(eq(KafkaConfig.ORDERS_EVENTS_TOPIC), eq(customerId.toString()), eq(event)))
+                .thenReturn(failedSend);
+
+        outboxEventRelay.processAndPublish(pendingEvent);
+
+        assertEquals(OutboxStatus.PENDING, pendingEvent.getStatus());
+        assertEquals(1, pendingEvent.getRetryCount());
+        verify(outboxEventRepository).save(pendingEvent);
+    }
+
+    @Test
+    void processAndPublish_shouldRetryUnknownEventTypesInsteadOfLeavingThemPendingForever() {
+        OutboxEventJpaEntity unknownEvent = OutboxEventJpaEntity.builder()
+                .id(UUID.randomUUID())
+                .eventType("UnknownEvent")
+                .payload("{}")
+                .status(OutboxStatus.PENDING)
+                .retryCount(0)
+                .build();
+
+        outboxEventRelay.processAndPublish(unknownEvent);
+
+        assertEquals(1, unknownEvent.getRetryCount());
+        verify(outboxEventRepository).save(unknownEvent);
+    }
+
+    @Test
+    void processAndPublish_shouldMarkEventFailedAfterRetryLimit() throws Exception {
+        UUID customerId = UUID.randomUUID();
+        OrderPlacedEvent event = new OrderPlacedEvent(
+                UUID.randomUUID(),
+                "ORD-99881122",
+                customerId,
+                new BigDecimal("3500.00"),
+                "PENDING",
+                List.of(),
+                Instant.now()
+        );
+        OutboxEventJpaEntity pendingEvent = OutboxEventJpaEntity.builder()
+                .id(UUID.randomUUID())
+                .eventType("OrderPlacedEvent")
+                .payload("{}")
+                .status(OutboxStatus.PENDING)
+                .retryCount(4)
+                .build();
+        CompletableFuture<SendResult<String, Object>> failedSend = new CompletableFuture<>();
+        failedSend.completeExceptionally(new RuntimeException("broker unavailable"));
+
+        when(objectMapper.readValue("{}", OrderPlacedEvent.class)).thenReturn(event);
+        when(kafkaTemplate.send(eq(KafkaConfig.ORDERS_EVENTS_TOPIC), eq(customerId.toString()), eq(event)))
+                .thenReturn(failedSend);
+
+        outboxEventRelay.processAndPublish(pendingEvent);
+
+        assertEquals(OutboxStatus.FAILED, pendingEvent.getStatus());
+        assertEquals(5, pendingEvent.getRetryCount());
         verify(outboxEventRepository).save(pendingEvent);
     }
 }
